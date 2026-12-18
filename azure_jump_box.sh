@@ -126,15 +126,17 @@ if kubectl config current-context >/dev/null 2>&1; then
 fi
 
 log "Installed versions"
+# sed -n reads all input: head would exit early and, under pipefail, the
+# writer's SIGPIPE (exit 141) would end the script.
 az version --query '"azure-cli"' -o tsv | sed 's/^/azure-cli /'
-kubectl version --client | head -1
-kubelogin --version | head -2 | tail -1
+kubectl version --client | sed -n 1p
+kubelogin --version | sed -n 2p
 helm version --short
-terraform version | head -1
+terraform version | sed -n 1p
 docker --version
 yq --version
-kbld version | head -1
+kbld version | sed -n 1p
 python3 --version
 git --version
 
-log "Jump box ready. Next: az login, then az aks get-credentials --resource-group <rg> --name <cluster>."
+log "Jump box ready. Next: az login (or az login --identity), then az aks get-credentials --resource-group <rg> --name <cluster> [--admin]."
