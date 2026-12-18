@@ -60,6 +60,7 @@ log "Installing base packages"
 $SUDO apt-get update -y
 $SUDO apt-get install -y \
   ca-certificates curl gnupg lsb-release wget unzip jq git \
+  apt-transport-https software-properties-common \
   python3 python3-pip python3-venv python-is-python3
 
 log "Installing Docker"
