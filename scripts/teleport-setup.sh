@@ -26,8 +26,7 @@ case "$(uname -m)" in
   aarch64|arm64) ARCH="arm64" ;;
   *) error "Unsupported architecture: $(uname -m)" ;;
 esac
-ARCHIVE="teleport-v${TARGET_VERSION}-linux-${ARCH}-bin.tar.gz"
-TELEPORT_URL="https://cdn.teleport.dev/${ARCHIVE}"
+TELEPORT_URL="https://cdn.teleport.dev/teleport-v${TARGET_VERSION}-linux-${ARCH}-bin.tar.gz"
 
 # ── Detect install path ───────────────────────────────────────────────────────
 USER_HOME="$HOME"
@@ -50,6 +49,8 @@ BIN_DIR="$INSTALL_DIR/bin"
 CONFIG_FILE="$INSTALL_DIR/config/teleport.yaml"
 DATA_DIR="$INSTALL_DIR/data"
 LOG_FILE="$INSTALL_DIR/teleport.log"
+# A half-downloaded binary never outlives the script.
+trap 'rm -f "$BIN_DIR/teleport.new"' EXIT
 
 SERVICE_NAME="teleport"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -249,27 +250,35 @@ START_SERVICE() {
   fi
 }
 
-INSTALL_BINARY() {
-  # Download (skip if archive already present), extract and swap in the binary.
-  local archive_path="$BIN_DIR/$ARCHIVE"
-  local extract_dir="$BIN_DIR/temp_extract"
+# Space needed next to the binary for the new one (it is ~350 MB unpacked).
+MIN_FREE_KB=$((450 * 1024))
 
-  if [ -f "$archive_path" ]; then
-    info "Archive for v${TARGET_VERSION} already present, skipping download."
-  else
-    info "Downloading Teleport v${TARGET_VERSION} (${ARCH})..."
-    curl -fL -o "$archive_path" "$TELEPORT_URL" || { rm -f "$archive_path"; error "Failed to download Teleport v${TARGET_VERSION}."; }
+FETCH_BINARY() {
+  # Downloads the new binary to $BIN_DIR/teleport.new and checks it, while the
+  # running Teleport is left alone: a failed download (no egress, full disk)
+  # must not take the host off Teleport. Only the teleport binary is unpacked,
+  # straight from the download stream, so no archive is kept on disk.
+  local new="$BIN_DIR/teleport.new" free_kb got
+  free_kb=$(df -Pk "$BIN_DIR" | awk 'NR==2 {print $4}')
+  if [ "${free_kb:-0}" -lt "$MIN_FREE_KB" ]; then
+    error "Only $((free_kb / 1024)) MB free on $(df -P "$BIN_DIR" | awk 'NR==2 {print $6}'); need $((MIN_FREE_KB / 1024)) MB. Free space and re-run. Teleport was not touched."
   fi
+  info "Downloading Teleport v${TARGET_VERSION} (${ARCH}), unpacking the teleport binary only..."
+  rm -f "$new"
+  if ! curl -fsSL "$TELEPORT_URL" | tar -xzO -f - teleport/teleport > "$new"; then
+    rm -f "$new"
+    error "Failed to download or unpack Teleport v${TARGET_VERSION} from $TELEPORT_URL. Teleport was not touched."
+  fi
+  chmod +x "$new"
+  got=$("$new" version 2>/dev/null | awk '{print $2}' | sed 's/v//')
+  if [ "$got" != "$TARGET_VERSION" ]; then
+    rm -f "$new"
+    error "Downloaded binary reports version '${got}', expected $TARGET_VERSION. Teleport was not touched."
+  fi
+  info "Downloaded and verified v${TARGET_VERSION}."
+}
 
-  info "Extracting..."
-  rm -rf "$extract_dir"
-  mkdir -p "$extract_dir"
-  tar -xzf "$archive_path" -C "$extract_dir"
-
-  info "Installing new binary..."
-  cp "$extract_dir/teleport/teleport" "$BIN_DIR/teleport.new"
-  rm -rf "$extract_dir" "$archive_path"
-  chmod +x "$BIN_DIR/teleport.new"
+SWAP_BINARY() {
   mv -f "$BIN_DIR/teleport.new" "$BIN_DIR/teleport"
 }
 
@@ -344,7 +353,8 @@ if [ "$FRESH_INSTALL" = true ]; then
     CLUSTER_NAME=$(DETECT_CLUSTER_NAME)
     WRITE_CONFIG
   fi
-  INSTALL_BINARY
+  FETCH_BINARY
+  SWAP_BINARY
   CURRENT_VERSION=$("$BIN_DIR/teleport" version 2>/dev/null | awk '{print $2}' | sed 's/v//')
   info "Installed version: $CURRENT_VERSION"
   [ "$CURRENT_VERSION" != "$TARGET_VERSION" ] && error "Version mismatch after install. Expected $TARGET_VERSION, got $CURRENT_VERSION"
@@ -387,22 +397,26 @@ if [ "$VERSION_ALREADY_CORRECT" = true ]; then
   fi
 fi
 
-# ── Upgrade path: stop, back up, swap binary ─────────────────────────────────
+# ── Upgrade path: download + verify, then stop, back up, swap binary ─────────
 BACKUP_PATH=""
 if [ "$FRESH_INSTALL" = false ] && [ "$VERSION_ALREADY_CORRECT" = false ]; then
+  # Fetch first: if this fails, the running Teleport is untouched.
+  FETCH_BINARY
+
   STOP_SERVICE
 
-  # Backup old binary (skip if a backup for this version already exists)
+  # Backup old binary (skip if a backup for this version already exists). A
+  # rename, not a copy, so the backup needs no extra disk space.
   BACKUP_PATH="$BIN_DIR/teleport.bak.${CURRENT_VERSION}"
   if [ -f "$BACKUP_PATH" ]; then
     info "Backup for v${CURRENT_VERSION} already exists at $BACKUP_PATH, skipping."
   else
     info "Backing up current binary..."
-    cp "$BIN_DIR/teleport" "$BACKUP_PATH"
+    mv "$BIN_DIR/teleport" "$BACKUP_PATH"
     info "Backup saved to $BACKUP_PATH"
   fi
 
-  INSTALL_BINARY
+  SWAP_BINARY
 
   NEW_VERSION=$("$BIN_DIR/teleport" version 2>/dev/null | awk '{print $2}' | sed 's/v//')
   info "Installed version: $NEW_VERSION"
