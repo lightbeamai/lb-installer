@@ -8,7 +8,7 @@ set -euo pipefail
 #     cluster_name is optional -- auto-detected from kubectl if omitted.
 #   Existing install: upgrades the binary to TARGET_VERSION; arguments are ignored.
 
-TARGET_VERSION="17.7.23"
+TARGET_VERSION="17.7.34"
 PROXY_SERVER="${TELEPORT_PROXY:-teleport-internal.lightbeam-ai.com:443}"
 # Explicit CA Pin to bypass local OS certificate store issues natively
 CA_PIN="${TELEPORT_CA_PIN:-sha256:e08c84addee6376f9207972253be934cb7d02a39c022721b8d4f0ddbfd1c536f}"
