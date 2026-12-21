@@ -5,6 +5,9 @@
 #   e.g. sudo bash worker-offline.sh /home/ec2-user/lb-offline-bundle-rhel9
 
 ULIMIT=1048576
+# LA-27236: inotify limits (kernel default max_user_instances is 128)
+INOTIFY_MAX_USER_INSTANCES=8192
+INOTIFY_MAX_USER_WATCHES=1048576
 
 if [ "$EUID" -ne 0 ]; then
   echo "Please run as root."
@@ -79,6 +82,23 @@ cat <<EOF > /etc/systemd/system/containerd.service.d/ulimits.conf
 LimitNOFILE=$ULIMIT
 EOF
 echo "  [OK] containerd drop-in written"
+
+# Step 3 (LA-27236): raise and persist the inotify limits. The kernel default
+# fs.inotify.max_user_instances (128) is shared by every root process on the node, including
+# containerd, kubelet and root containers. Under normal LightBeam load it runs out, the next
+# containerd restart then fails ("failed to create fsnotify watcher: too many open files") and
+# the node goes NotReady. Never lowers a value that is already higher.
+CUR_INSTANCES=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null || echo 0)
+CUR_WATCHES=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null || echo 0)
+if [ "$CUR_INSTANCES" -lt "$INOTIFY_MAX_USER_INSTANCES" ]; then CUR_INSTANCES=$INOTIFY_MAX_USER_INSTANCES; fi
+if [ "$CUR_WATCHES" -lt "$INOTIFY_MAX_USER_WATCHES" ]; then CUR_WATCHES=$INOTIFY_MAX_USER_WATCHES; fi
+cat <<EOF > /etc/sysctl.d/99-inotify.conf
+fs.inotify.max_user_instances = $CUR_INSTANCES
+fs.inotify.max_user_watches = $CUR_WATCHES
+EOF
+sysctl -w fs.inotify.max_user_instances=$CUR_INSTANCES
+sysctl -w fs.inotify.max_user_watches=$CUR_WATCHES
+echo "  [OK] inotify limits set to $CUR_INSTANCES / $CUR_WATCHES"
 
 # Reload systemd so it picks up the new drop-in before the restart below
 systemctl daemon-reload
@@ -199,4 +219,15 @@ if [ "$ACTUAL_NR_OPEN" -eq "$ULIMIT" ] && [ "$ACTUAL_LIMIT" -eq "$ULIMIT" ]; the
 else
     echo "  [WARN] Ulimit mismatch — check systemd applied the drop-in:"
     echo "         systemctl show containerd | grep LimitNOFILE"
+fi
+
+# Verify inotify limits (LA-27236)
+ACTUAL_INSTANCES=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null || echo 0)
+ACTUAL_WATCHES=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null || echo 0)
+echo "  fs.inotify.max_user_instances : $ACTUAL_INSTANCES  (expected >= $INOTIFY_MAX_USER_INSTANCES)"
+echo "  fs.inotify.max_user_watches   : $ACTUAL_WATCHES  (expected >= $INOTIFY_MAX_USER_WATCHES)"
+if [ "$ACTUAL_INSTANCES" -ge "$INOTIFY_MAX_USER_INSTANCES" ] && [ "$ACTUAL_WATCHES" -ge "$INOTIFY_MAX_USER_WATCHES" ]; then
+    echo "  [OK] inotify limits configured correctly."
+else
+    echo "  [WARN] inotify limits too low — check /etc/sysctl.d/99-inotify.conf and run: sysctl --system"
 fi
