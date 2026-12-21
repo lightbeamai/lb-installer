@@ -184,8 +184,8 @@ echo "  [OK] containerd drop-in written"
 # containerd, kubelet and root containers. Under normal LightBeam load it runs out, the next
 # containerd restart then fails ("failed to create fsnotify watcher: too many open files") and
 # the node goes NotReady. Never lowers a value that is already higher.
-CUR_INSTANCES=$(sysctl -n fs.inotify.max_user_instances)
-CUR_WATCHES=$(sysctl -n fs.inotify.max_user_watches)
+CUR_INSTANCES=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null || echo 0)
+CUR_WATCHES=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null || echo 0)
 if [ "$CUR_INSTANCES" -lt "$INOTIFY_MAX_USER_INSTANCES" ]; then CUR_INSTANCES=$INOTIFY_MAX_USER_INSTANCES; fi
 if [ "$CUR_WATCHES" -lt "$INOTIFY_MAX_USER_WATCHES" ]; then CUR_WATCHES=$INOTIFY_MAX_USER_WATCHES; fi
 cat <<EOF > /etc/sysctl.d/99-inotify.conf
@@ -552,12 +552,12 @@ else
 fi
 
 # Verify inotify limits (LA-27236)
-ACTUAL_INSTANCES=$(sysctl -n fs.inotify.max_user_instances)
-ACTUAL_WATCHES=$(sysctl -n fs.inotify.max_user_watches)
+ACTUAL_INSTANCES=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null || echo 0)
+ACTUAL_WATCHES=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null || echo 0)
 echo "  fs.inotify.max_user_instances : $ACTUAL_INSTANCES  (expected >= $INOTIFY_MAX_USER_INSTANCES)"
 echo "  fs.inotify.max_user_watches   : $ACTUAL_WATCHES  (expected >= $INOTIFY_MAX_USER_WATCHES)"
 if [ "$ACTUAL_INSTANCES" -ge "$INOTIFY_MAX_USER_INSTANCES" ] && [ "$ACTUAL_WATCHES" -ge "$INOTIFY_MAX_USER_WATCHES" ]; then
     echo "  [OK] inotify limits configured correctly."
 else
-    echo "  [WARN] inotify limits too low — check /etc/sysctl.d/99-inotify.conf, or run installer/ulimit-daemonset.py from lightbeam-chart."
+    echo "  [WARN] inotify limits too low — check /etc/sysctl.d/99-inotify.conf and run: sysctl --system"
 fi
